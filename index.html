@@ -708,7 +708,7 @@ function countdown() {
 }
 
 // ==========================================
-// 6-Point Calibration Engine
+// 6-Point Calibration Engine (Matched to Original Task)
 // ==========================================
 function runTransition(fromPt, toPt, duration, onComplete) {
   const startTime = performance.now();
@@ -723,19 +723,28 @@ function runTransition(fromPt, toPt, duration, onComplete) {
   `);
   const dot = document.getElementById('transDot');
   function step(now) {
-    const progress = Math.min((now - startTime) / duration, 1);
+    const elapsed = now - startTime;
+    const progress = Math.min(elapsed / duration, 1);
+
+    const curX = fromPt.x + (toPt.x - fromPt.x) * progress;
+    const curY = fromPt.y + (toPt.y - fromPt.y) * progress;
+
     if (dot) {
-      dot.style.left = (fromPt.x + (toPt.x - fromPt.x) * progress) + '%';
-      dot.style.top = (fromPt.y + (toPt.y - fromPt.y) * progress) + '%';
+      dot.style.left = curX + '%';
+      dot.style.top = curY + '%';
     }
-    if (progress < 1) requestAnimationFrame(step);
-    else onComplete();
+    if (progress < 1) {
+      requestAnimationFrame(step);
+    } else {
+      onComplete();
+    }
   }
   requestAnimationFrame(step);
 }
 
 function run6PointCalibration(onComplete) {
   document.getElementById('cameraPopup')?.classList.remove('show');
+
   const points = [
     { x: 50, y: 50 },
     { x: 10, y: 10 },
@@ -750,82 +759,46 @@ function run6PointCalibration(onComplete) {
   totalCalibSamples = 0;
   smoothGazeX = null;
   smoothGazeY = null;
-  const samplesPerPoint = [0, 0, 0, 0, 0, 0];
 
   let index = 0;
-
-  function failCalibration(reasonMsg) {
-    const popup = document.getElementById('cameraPopup');
-    if (popup) popup.classList.add('show');
-    base(`
-      <div class="panel" style="text-align: center; max-width: 780px;">
-        <h2 style="color: #b32626;">שגיאה בכיול תנועות העיניים</h2>
-        <p style="font-size: 22px; margin: 16px 0;">${reasonMsg}</p>
-        <p style="font-size: 20px;">נא להתייצב מול המצלמה (עד שהמסגרת בצד שמאל ירוקה) ולעקוב בעיניים אחר כל 6 הנקודות מבלי להזיז את הראש.</p>
-        <p style="color: #002060; font-size: 24px; font-weight: bold; margin-top: 20px;">כדי לנסות שוב לחץ/י על מקש "רווח"</p>
-      </div>
-    `);
-    k(e => {
-      if (e.code === 'Space' || e.key === ' ') {
-        e.preventDefault();
-        document.onkeydown = null;
-        currentTrialCalibAttempts++;
-        run6PointCalibration(onComplete);
-      }
-    });
-  }
 
   function runNextPoint() {
     if (index >= points.length) {
       const validSamples = calibDataX.length;
       const minRequiredValid = 35;
-      const ratioOk = totalCalibSamples > 0 && (validSamples / totalCalibSamples) >= 0.50;
-      const allPointsCovered = samplesPerPoint.every(c => c >= 4);
+      const isValid = validSamples >= minRequiredValid && (totalCalibSamples === 0 || (validSamples / totalCalibSamples) >= 0.5);
 
-      if (validSamples < minRequiredValid || !ratioOk || !allPointsCovered) {
-        failCalibration('הפנים יצאו מהמסגרת, העיניים היו עצומות או שלא זוהית בצורה רציפה במהלך הכיול.');
+      if (!isValid) {
+        base(`
+          <div class="panel" style="text-align: center;">
+            <h2 style="color: #b32626;">שגיאה בכיול תנועות העיניים</h2>
+            <p style="font-size: 22px; margin: 20px 0;">הפנים יצאו מהמסגרת, העיניים היו עצומות או שלא הבטת בנקודות הכיול בצורה רציפה.</p>
+            <p style="font-size: 20px;">נא להקפיד להתייצב מול המצלמה ולהביט על כל נקודה בעיניים פקוחות וללא תנועות ראש.</p>
+            <p style="color: #002060; font-size: 24px; font-weight: bold; margin-top: 20px;">כדי לנסות שוב לחץ/י על מקש "רווח"</p>
+          </div>
+        `);
+        k(e => {
+          if (e.code === 'Space' || e.key === ' ') {
+            e.preventDefault();
+            document.onkeydown = null;
+            currentTrialCalibAttempts++;
+            run6PointCalibration(onComplete);
+          }
+        });
         return;
       }
 
       const X = calibDataX.map(d => d.feat);
       const Yx = calibDataX.map(d => d.target);
       const Yy = calibDataY.map(d => d.target);
-      const candWX = solveLinearRegression(X, Yx);
-      const candWY = solveLinearRegression(X, Yy);
-
-      // Verify that eyes actually moved across the calibration points and tracked them consistently
-      const meanDx = X.reduce((s, r) => s + (r[1] + r[3]) / 2, 0) / X.length;
-      const meanDy = X.reduce((s, r) => s + (r[2] + r[4]) / 2, 0) / X.length;
-      const stdDx = Math.sqrt(X.reduce((s, r) => s + (((r[1] + r[3]) / 2 - meanDx) ** 2), 0) / X.length);
-      const stdDy = Math.sqrt(X.reduce((s, r) => s + (((r[2] + r[4]) / 2 - meanDy) ** 2), 0) / X.length);
-
-      let sqErrX = 0, sqErrY = 0;
-      for (let i = 0; i < X.length; i++) {
-        let px = 0, py = 0;
-        for (let j = 0; j < X[i].length; j++) {
-          px += X[i][j] * candWX[j];
-          py += X[i][j] * candWY[j];
-        }
-        sqErrX += (px - Yx[i]) ** 2;
-        sqErrY += (py - Yy[i]) ** 2;
-      }
-      const rmseNormX = Math.sqrt(sqErrX / X.length) / window.innerWidth;
-      const rmseNormY = Math.sqrt(sqErrY / X.length) / window.innerHeight;
-
-      if (stdDx < 0.015 || stdDy < 0.008 || rmseNormX > 0.35 || rmseNormY > 0.35 || isNaN(rmseNormX) || isNaN(rmseNormY)) {
-        failCalibration('לא זוהתה תנועת עיניים עקבית אחר 6 נקודות הכיול. יש לעקוב בעיניים אחר כל נקודה מבלי להזיז את הראש.');
-        return;
-      }
-
-      weightsX = candWX;
-      weightsY = candWY;
+      weightsX = solveLinearRegression(X, Yx);
+      weightsY = solveLinearRegression(X, Yy);
       onComplete();
       return;
     }
 
     const startPointLogic = () => {
       const pt = points[index];
-      const currentPtIdx = index;
       base(`
         <div class="calib-stage">
           <div class="calib-target" style="left:${pt.x}%;top:${pt.y}%">
@@ -844,25 +817,36 @@ function run6PointCalibration(onComplete) {
 
       function sampleLoop(now) {
         const elapsed = now - startTimePoint;
+
         if (elapsed >= ignoreInitialMs && elapsed < duration) {
           if (now - lastSampleTime >= 30) {
             lastSampleTime = now;
             totalCalibSamples++;
-            if (currentFeatures && isAligned) {
+
+            const faceCentered = typeof isAligned !== 'undefined' ? isAligned : true;
+            if (currentFeatures && faceCentered) {
               calibDataX.push({ feat: [...currentFeatures], target: targetX });
               calibDataY.push({ feat: [...currentFeatures], target: targetY });
-              samplesPerPoint[currentPtIdx]++;
             }
           }
         }
-        if (elapsed < duration) requestAnimationFrame(sampleLoop);
-        else { index++; runNextPoint(); }
+
+        if (elapsed < duration) {
+          requestAnimationFrame(sampleLoop);
+        } else {
+          index++;
+          runNextPoint();
+        }
       }
+
       requestAnimationFrame(sampleLoop);
     };
 
-    if (index > 0) runTransition(points[index - 1], points[index], 400, startPointLogic);
-    else startPointLogic();
+    if (index > 0) {
+      runTransition(points[index - 1], points[index], 400, startPointLogic);
+    } else {
+      startPointLogic();
+    }
   }
 
   runNextPoint();
@@ -870,13 +854,8 @@ function run6PointCalibration(onComplete) {
 
 // ==========================================
 // 16 Unfamiliar Trials: Explicit Dot-Probe / Validation Grid
-// Timeline per trial (5000ms total):
-//   0 -  500ms : Baseline (4 unfamiliar faces, no highlight)
-// 500 - 2750ms : Target 1 highlighted (2250ms)
-//2750 - 5000ms : Target 2 highlighted (2250ms, different quadrant)
 // ==========================================
 function generate16ValidationTrials() {
-  // 8 Female unfamiliar arrays + 8 Male unfamiliar arrays (exact unfamiliar pools)
   const femaleSets = [
     ['UNf5.webp','UNf9.webp','UNf2.webp','UNf4.webp'],
     ['UNf10.webp','UNf3.webp','UNf6.webp','UNf8.webp'],
@@ -899,7 +878,6 @@ function generate16ValidationTrials() {
     ['UNm1.webp','UNm14.webp','UNm13.webp','UNm2.webp']
   ];
 
-  // Counterbalanced pairs of (target1, target2) across locations 1..4 (each location appears 4 times as T1 and 4 times as T2)
   const targetPairs = [
     [1, 3], [2, 4], [3, 1], [4, 2],
     [1, 2], [2, 3], [3, 4], [4, 1],
@@ -982,21 +960,17 @@ function runValidationExperiment() {
               excluded: isExcluded ? 1 : 0
             });
 
-            // Switch highlight at 500ms -> Target 1
             const t1Timer = setTimeout(() => {
               document.getElementById(`card_${tr.target1}`)?.classList.add('target-active');
             }, 500);
 
-            // Switch highlight at 2750ms -> Target 2
             const t2Timer = setTimeout(() => {
               document.getElementById(`card_${tr.target1}`)?.classList.remove('target-active');
               document.getElementById(`card_${tr.target2}`)?.classList.add('target-active');
             }, 2750);
 
-            // Track gaze for 5000ms
             trackValidationTrial(t0, tr.block, tno, tr.target1, tr.target2, isExcluded);
 
-            // End trial at 5000ms -> directly proceed to next trial
             setTimeout(() => {
               clearTimeout(t1Timer);
               clearTimeout(t2Timer);
@@ -1022,7 +996,7 @@ function trackValidationTrial(t0, block, trial, target1, target2, isExcluded) {
     if (now >= stopAt) return;
 
     let phase = 'Baseline';
-    let activeTarget = 0; // 0 = no target highlighted yet (0-500ms)
+    let activeTarget = 0;
     if (elapsed > 500 && elapsed <= 2750) {
       phase = 'Target1';
       activeTarget = target1;
@@ -1096,32 +1070,26 @@ function buildValidationSummaryCSV() {
 
   const validRaw = S.raw.filter(r => validTrialNums.has(r.trial));
 
-  // Accuracy in Target 1 (full 500-2750ms) and Target 1 Settled (after 300ms saccade latency: 800-2750ms)
   const t1Samples = validRaw.filter(r => r.phase === 'Target1');
   const t1SettledSamples = validRaw.filter(r => r.phase === 'Target1' && r.timestamp >= 800);
 
-  // Accuracy in Target 2 (full 2750-5000ms) and Target 2 Settled (after 300ms saccade latency: 3050-5000ms)
   const t2Samples = validRaw.filter(r => r.phase === 'Target2');
   const t2SettledSamples = validRaw.filter(r => r.phase === 'Target2' && r.timestamp >= 3050);
 
-  // Overall accuracy across both active target phases
   const allActiveSamples = validRaw.filter(r => r.active_target !== 0);
   const allSettledSamples = [...t1SettledSamples, ...t2SettledSamples];
 
-  // Chance baseline check: during Baseline (0-500ms), how often is gaze already on Target 1 by chance? (Expected ~25%)
   const baselineSamples = validRaw.filter(r => r.phase === 'Baseline');
   const baselineOnT1Pct = baselineSamples.length
     ? (baselineSamples.filter(r => r.gaze_location === r.target1).length / baselineSamples.length) * 100
     : null;
 
-  // Per-quadrant accuracy
   const quadAcc = (q) => {
     const qSamples = allSettledSamples.filter(r => r.active_target === q);
     if (!qSamples.length) return null;
     return (qSamples.filter(r => r.on_target === 1).length / qSamples.length) * 100;
   };
 
-  // Compute Saccade / Gaze Acquisition Latency per trial (ms from cue onset until 2 consecutive samples land on target)
   const t1Latencies = [];
   const t2Latencies = [];
 
